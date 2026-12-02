@@ -2,7 +2,7 @@
 
 ## 1. Data Invariants
 1. **Default-Deny Catch-All**: All paths not explicitly permitted are denied (`allow read, write: if false`).
-2. **PII Isolation**: User profile documents (`/users/{userId}`) containing `email` and `full_name` can only be read, created, or updated by the verified owner (`request.auth.uid == userId && request.auth.token.email_verified == true`).
+2. **PII Isolation**: User profile documents (`/users/{userId}`) containing `email` and `full_name` can only be read, created, or updated by the authenticated owner (`request.auth != null && request.auth.uid == userId`).
 3. **Tenant Ownership & Master Gate**: Every `farm_cycles`, `cost_items`, and `actual_expenses` document lives under `/users/{userId}/...`, enforces `user_id == request.auth.uid`, and subcollections verify parent `/users/{userId}/farm_cycles/{cycleId}` existence (`exists(...)`) and ownership via `get(...)`.
 4. **Strict Keys & Anti-Shadow Fields**: Every `create` enforces `hasAll` + `hasOnly`, and every `update` enforces `affectedKeys().hasOnly(...)` paired with the full validation helper `isValid[Entity]()`.
 5. **Immutable Ownership & Temporal Integrity**: `uid`, `user_id`, `id`, `cycle_id`, and `created_at` are immutable on update; `created_at` and `updated_at` must equal `request.time` (server timestamp).
@@ -10,7 +10,7 @@
 
 ## 2. Adversarial "Dirty Dozen" Payloads (Expected: PERMISSION_DENIED)
 1. **Unauthenticated read/write** to `/users/uid1/farm_cycles/cycle-1` (`request.auth == null`).
-2. **Unverified email write** (`request.auth.token.email_verified == false`) to `/users/uid1`.
+2. **Cross-user profile write** (`request.auth.uid == 'uid2'`) to `/users/uid1`.
 3. **Cross-tenant read (PII leak)**: User `uid2` reading `/users/uid1`.
 4. **Cross-tenant list scraping**: User `uid2` listing `/users/uid1/farm_cycles`.
 5. **Identity spoofing on create**: User `uid1` creating `/users/uid1/farm_cycles/cycle-1` with `user_id: "uid2"`.

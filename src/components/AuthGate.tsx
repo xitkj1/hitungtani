@@ -1,15 +1,13 @@
-import { useEffect, useState } from 'react';
-import { Check, Sprout } from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import { Check, Eye, EyeOff, Sprout } from 'lucide-react';
 import {
   diagnoseAuthNetworkFailure,
-  signInWithFirebaseGoogle,
-  signInWithFirebaseGoogleRedirect,
-  warmUpFirebaseAuthConnections,
+  registerWithUsernamePassword,
+  signInWithUsernamePassword,
 } from '../lib/firebase';
 import type { AppUser } from '../types/agri';
 
 interface AuthGateProps {
-  initialError?: string | null;
   onAuthenticated: (user: AppUser) => void;
   onDemoSignIn: () => void;
 }
@@ -20,62 +18,35 @@ const CAPABILITIES = [
   'Buku kas realisasi lapangan & uji sensitivitas harga pupuk/panen',
 ];
 
-function GoogleLogoIcon() {
-  return (
-    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#4285F4"
-        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-      />
-      <path
-        fill="#34A853"
-        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-      />
-      <path
-        fill="#EA4335"
-        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-      />
-    </svg>
-  );
-}
+export function AuthGate({ onAuthenticated, onDemoSignIn }: AuthGateProps) {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [username, setUsername] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-function isStandaloneWindow(): boolean {
-  try {
-    return typeof window !== 'undefined' && window.self === window.top;
-  } catch {
-    return false;
-  }
-}
-
-export function AuthGate({ initialError = null, onAuthenticated, onDemoSignIn }: AuthGateProps) {
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
-  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
-
-  useEffect(() => {
-    warmUpFirebaseAuthConnections();
-  }, []);
-
-  useEffect(() => {
-    if (initialError) {
-      setErrorMsg(initialError);
-    }
-  }, [initialError]);
-
-  const handleGoogleSignIn = async () => {
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
     setErrorMsg(null);
-    setShowRedirectFallback(false);
-    setGoogleLoading(true);
+    setLoading(true);
+
     try {
-      const fbUser = await signInWithFirebaseGoogle();
+      const fbUser =
+        mode === 'login'
+          ? await signInWithUsernamePassword(username, password)
+          : await registerWithUsernamePassword(username, password, fullName);
+
       onAuthenticated({
         id: fbUser.uid,
-        email: fbUser.email || 'petani@tanihitung.id',
-        full_name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Petani',
+        email: fbUser.email || 'petani@akun.tanihitung.id',
+        full_name:
+          fbUser.displayName ||
+          fullName.trim() ||
+          username.trim() ||
+          fbUser.email?.split('@')[0] ||
+          'Petani',
         isGuest: false,
       });
     } catch (err: unknown) {
@@ -83,62 +54,45 @@ export function AuthGate({ initialError = null, onAuthenticated, onDemoSignIn }:
         typeof err === 'object' && err !== null && 'code' in err
           ? String((err as { code: unknown }).code)
           : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setErrorMsg('Jendela login Google ditutup sebelum proses selesai.');
-        setShowRedirectFallback(isStandaloneWindow());
-      } else if (code === 'auth/popup-blocked') {
+      const message = err instanceof Error ? err.message : '';
+
+      if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setErrorMsg('Username atau password salah.');
+      } else if (code === 'auth/email-already-in-use') {
+        setErrorMsg('Username tersebut sudah terdaftar. Silakan masuk lewat tab Masuk.');
+      } else if (code === 'auth/weak-password') {
+        setErrorMsg('Password terlalu lemah. Gunakan minimal 6 karakter.');
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg('Terlalu banyak percobaan login gagal. Tunggu sebentar lalu coba lagi.');
+      } else if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
         setErrorMsg(
-          'Popup login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.'
+          'Login Username/Password (Email/Password) belum diaktifkan di Firebase Console -> Authentication -> Sign-in method.'
         );
-        setShowRedirectFallback(isStandaloneWindow());
-      } else if (code === 'auth/unauthorized-domain') {
-        setErrorMsg(
-          `Domain "${window.location.hostname}" belum terdaftar di Firebase Console -> Authentication -> Settings -> Authorized domains.`
-        );
-      } else if (code === 'auth/operation-not-allowed') {
-        setErrorMsg('Provider Login Google belum diaktifkan di Firebase Console.');
       } else if (code === 'auth/network-request-failed') {
         const probe = await diagnoseAuthNetworkFailure();
-        const blocked: string[] = [];
-        if (!probe.apisGoogle) blocked.push('apis.google.com');
-        if (!probe.firebaseAuthHost) blocked.push('firebaseapp.com');
-        if (!probe.identityToolkit) blocked.push('identitytoolkit.googleapis.com');
-
-        if (blocked.length > 0) {
+        if (!probe.identityToolkit) {
           setErrorMsg(
-            `Browser atau jaringan Anda memblokir akses ke ${blocked.join(', ')}. Matikan sementara AdBlock / Brave Shields / ekstensi privasi atau ganti DNS/jaringan, lalu coba lagi.`
+            'Browser atau jaringan Anda memblokir akses ke identitytoolkit.googleapis.com. Matikan sementara AdBlock / Brave Shields atau aktifkan Secure DNS (1.1.1.1 / 8.8.8.8) di pengaturan browser.'
           );
         } else {
-          setErrorMsg(
-            'Inisialisasi popup Google melewati batas waktu 5 detik (timeout). Silakan klik "Masuk dengan Google" sekali lagi atau gunakan Mode Redirect di bawah.'
-          );
-          setShowRedirectFallback(isStandaloneWindow());
+          setErrorMsg('Koneksi ke server autentikasi terganggu. Silakan coba beberapa saat lagi.');
         }
+      } else if (!code && message) {
+        setErrorMsg(message);
       } else {
         setErrorMsg(
-          `Gagal masuk dengan Google${code ? ` (${code})` : ''}. Coba muat ulang halaman dan ulangi lagi.`
+          `Gagal memproses akun${code ? ` (${code})` : ''}. Periksa kembali username dan password Anda.`
         );
-        setShowRedirectFallback(isStandaloneWindow());
       }
     } finally {
-      setGoogleLoading(false);
-    }
-  };
-
-  const handleGoogleRedirect = async () => {
-    setErrorMsg(null);
-    setGoogleLoading(true);
-    try {
-      await signInWithFirebaseGoogleRedirect();
-    } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code: unknown }).code)
-          : '';
-      setErrorMsg(
-        `Mode redirect gagal dijalankan${code ? ` (${code})` : ''}. Pastikan browser mengizinkan cookie/storage untuk login Google.`
-      );
-      setGoogleLoading(false);
+      setLoading(false);
     }
   };
 
@@ -177,51 +131,156 @@ export function AuthGate({ initialError = null, onAuthenticated, onDemoSignIn }:
         </div>
 
         {/* Right Login Column */}
-        <div className="md:col-span-7 p-7 sm:p-10 flex flex-col justify-center space-y-6">
+        <div className="md:col-span-7 p-7 sm:p-10 flex flex-col justify-center space-y-5">
           <div>
-            <h2 className="text-xl font-bold text-[#141A15]">Masuk ke TaniHitung</h2>
-            <p className="text-xs text-[#526056] mt-1.5 leading-relaxed">
-              Gunakan akun Google Anda untuk menyinkronkan data RAB lahan, buku kas realisasi, dan simulasi usaha tani secara otomatis.
+            <h2 className="text-xl font-bold text-[#141A15]">
+              {mode === 'login' ? 'Masuk ke TaniHitung' : 'Daftar Akun Baru'}
+            </h2>
+            <p className="text-xs text-[#526056] mt-1 leading-relaxed">
+              Gunakan username dan password untuk menyimpan dan menyinkronkan data RAB lahan Anda.
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleGoogleSignIn}
-            disabled={googleLoading}
-            className="w-full py-3 px-4 bg-white hover:bg-[#F7F8F6] disabled:opacity-60 border border-[#E2E6E1] text-[#141A15] text-sm font-semibold rounded-lg transition-colors flex items-center justify-center gap-3 cursor-pointer shadow-xs"
-          >
-            <GoogleLogoIcon />
-            <span>{googleLoading ? 'Menghubungkan ke Google...' : 'Masuk dengan Google'}</span>
-          </button>
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="px-3.5 py-2.5 rounded-lg bg-[#B91C1C]/8 border border-[#B91C1C]/25 text-xs font-medium text-[#B91C1C] space-y-2.5"
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#F7F8F6] border border-[#E2E6E1] rounded-lg">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setErrorMsg(null);
+              }}
+              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white text-[#141A15] border border-[#E2E6E1]'
+                  : 'text-[#526056] hover:text-[#141A15]'
+              }`}
             >
-              <p>{errorMsg}</p>
-              {showRedirectFallback && (
-                <button
-                  type="button"
-                  onClick={handleGoogleRedirect}
-                  disabled={googleLoading}
-                  className="px-3 py-1.5 rounded-md bg-white border border-[#B91C1C]/30 text-[#141A15] hover:bg-[#F7F8F6] text-xs font-semibold cursor-pointer"
+              Masuk
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setErrorMsg(null);
+              }}
+              className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white text-[#141A15] border border-[#E2E6E1]'
+                  : 'text-[#526056] hover:text-[#141A15]'
+              }`}
+            >
+              Daftar Akun
+            </button>
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            {mode === 'register' && (
+              <div>
+                <label
+                  htmlFor="auth-fullname"
+                  className="block text-xs font-medium text-[#141A15] mb-1.5"
                 >
-                  Coba Masuk Google (Mode Redirect)
-                </button>
+                  Nama Lengkap / Kelompok Tani
+                </label>
+                <input
+                  id="auth-fullname"
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Contoh: Budi Santoso"
+                  autoComplete="name"
+                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#E2E6E1] rounded-lg focus:outline-none focus:border-[#1B4332]"
+                />
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="auth-username"
+                className="block text-xs font-medium text-[#141A15] mb-1.5"
+              >
+                Username
+              </label>
+              <input
+                id="auth-username"
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Contoh: budi_tani"
+                autoComplete="username"
+                className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#E2E6E1] rounded-lg focus:outline-none focus:border-[#1B4332]"
+              />
+              {mode === 'register' && (
+                <p className="text-[11px] text-[#526056] mt-1">
+                  3-32 karakter (huruf kecil, angka, titik, atau garis bawah).
+                </p>
               )}
             </div>
-          )}
 
-          <div className="pt-5 border-t border-[#E2E6E1]">
+            <div>
+              <label
+                htmlFor="auth-password"
+                className="block text-xs font-medium text-[#141A15] mb-1.5"
+              >
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="auth-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter"
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                  className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white border border-[#E2E6E1] rounded-lg focus:outline-none focus:border-[#1B4332]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Sembunyikan password' : 'Lihat password'}
+                  className="absolute inset-y-0 right-0 px-3 flex items-center text-[#526056] hover:text-[#141A15] cursor-pointer"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="px-3.5 py-2.5 rounded-lg bg-[#B91C1C]/8 border border-[#B91C1C]/25 text-xs font-medium text-[#B91C1C]"
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 px-4 bg-[#1B4332] hover:bg-[#143326] disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+            >
+              {loading
+                ? 'Memproses...'
+                : mode === 'login'
+                  ? 'Masuk'
+                  : 'Daftar & Masuk'}
+            </button>
+          </form>
+
+          <div className="pt-4 border-t border-[#E2E6E1]">
             <p className="text-xs text-[#526056] mb-2.5">
               Ingin langsung mencoba simulasi terlebih dahulu?
             </p>
             <button
               type="button"
               onClick={onDemoSignIn}
-              disabled={googleLoading}
+              disabled={loading}
               className="w-full py-2.5 px-4 bg-[#F7F8F6] hover:bg-[#EEF1EC] border border-[#E2E6E1] text-[#141A15] text-xs font-semibold rounded-lg transition-colors cursor-pointer"
             >
               Masuk Cepat dengan Akun Demo (Budi Santoso)

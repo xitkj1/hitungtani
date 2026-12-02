@@ -1,11 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
-  GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
-  getRedirectResult,
-  signInWithPopup,
-  signInWithRedirect,
+  signInWithEmailAndPassword,
   signOut as firebaseSignOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
 import {
@@ -22,8 +21,6 @@ import firebaseConfig from '../../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -131,25 +128,78 @@ export async function ensureFirebaseUserProfile(user: User): Promise<void> {
   return syncTask;
 }
 
-export async function signInWithFirebaseGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+const USERNAME_DOMAIN = 'akun.tanihitung.id';
+
+export function normalizeAuthAccountInput(usernameOrEmail: string): {
+  email: string;
+  username: string;
+} {
+  const raw = usernameOrEmail.trim().toLowerCase();
+  if (!raw) {
+    throw new Error('Username wajib diisi.');
+  }
+
+  if (raw.includes('@')) {
+    if (raw.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+      throw new Error('Format email tidak valid.');
+    }
+    return {
+      email: raw,
+      username: raw.split('@')[0] || 'petani',
+    };
+  }
+
+  if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(raw)) {
+    throw new Error(
+      'Username harus 3-32 karakter, diawali huruf/angka, dan hanya boleh huruf kecil, angka, titik, garis bawah, atau tanda hubung.'
+    );
+  }
+
+  return {
+    email: `${raw}@${USERNAME_DOMAIN}`,
+    username: raw,
+  };
+}
+
+export async function signInWithUsernamePassword(
+  usernameOrEmail: string,
+  password: string
+): Promise<User> {
+  const { email } = normalizeAuthAccountInput(usernameOrEmail);
+  if (!password || password.length < 6) {
+    throw new Error('Password minimal 6 karakter.');
+  }
+  const result = await signInWithEmailAndPassword(auth, email, password);
   return result.user;
 }
 
-export async function signInWithFirebaseGoogleRedirect(): Promise<void> {
-  await signInWithRedirect(auth, googleProvider);
+export async function registerWithUsernamePassword(
+  usernameOrEmail: string,
+  password: string,
+  fullName?: string
+): Promise<User> {
+  const { email, username } = normalizeAuthAccountInput(usernameOrEmail);
+  if (!password || password.length < 6) {
+    throw new Error('Password minimal 6 karakter.');
+  }
+  const result = await createUserWithEmailAndPassword(auth, email, password);
+  const displayName = (fullName?.trim() || username).slice(0, 120);
+  await updateProfile(result.user, { displayName }).catch(() => undefined);
+  return result.user;
 }
 
-export async function consumeFirebaseRedirectResult(): Promise<User | null> {
-  const result = await getRedirectResult(auth);
-  return result?.user ?? null;
-}
-
-async function probeEndpoint(url: string, timeoutMs = 4500): Promise<boolean> {
+async function probeEndpoint(
+  url: string,
+  options: RequestInit = { mode: 'no-cors', cache: 'no-store' },
+  timeoutMs = 4500
+): Promise<boolean> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: controller.signal });
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (options.mode === 'cors') {
+      return res.ok;
+    }
     return true;
   } catch {
     return false;
@@ -158,27 +208,18 @@ async function probeEndpoint(url: string, timeoutMs = 4500): Promise<boolean> {
   }
 }
 
-export function warmUpFirebaseAuthConnections(): void {
-  if (typeof window === 'undefined') return;
-  const authHost = firebaseConfig.authDomain;
-  void fetch('https://apis.google.com/js/api.js', { mode: 'no-cors' }).catch(() => undefined);
-  void fetch(`https://${authHost}/__/auth/iframe`, { mode: 'no-cors' }).catch(() => undefined);
-}
-
 export async function diagnoseAuthNetworkFailure(): Promise<{
-  apisGoogle: boolean;
-  firebaseAuthHost: boolean;
   identityToolkit: boolean;
 }> {
-  const authHost = firebaseConfig.authDomain;
-  const [apisGoogle, firebaseAuthHost, identityToolkit] = await Promise.all([
-    probeEndpoint('https://apis.google.com/js/api.js'),
-    probeEndpoint(`https://${authHost}/__/auth/iframe`),
-    probeEndpoint(
-      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(firebaseConfig.apiKey)}`
-    ),
-  ]);
-  return { apisGoogle, firebaseAuthHost, identityToolkit };
+  const identityToolkit = await probeEndpoint(
+    `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+    {
+      mode: 'cors',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+    }
+  );
+  return { identityToolkit };
 }
 
 export async function signOutFirebase(): Promise<void> {

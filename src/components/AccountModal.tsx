@@ -93,7 +93,11 @@ export function AccountModal({
                 {hasPro ? 'Pro Aktif' : 'Paket Gratis'}
               </span>
             </div>
-            <p className="text-xs text-[#526056]">{user.email}</p>
+            <p className="text-xs text-[#526056]">
+              {user.email.endsWith('@akun.tanihitung.id')
+                ? `@${user.email.replace('@akun.tanihitung.id', '')}`
+                : user.email}
+            </p>
             {hasPro && subscription.valid_until && (
               <p className="text-xs text-[#15803D] font-medium">
                 Berlaku hingga{' '}

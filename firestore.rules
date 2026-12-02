@@ -13,16 +13,8 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
-    }
-
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function isValidId(id) {
@@ -171,12 +163,12 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().created_at == request.time
         && incoming().updated_at == request.time;
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
@@ -191,12 +183,12 @@ service cloud.firestore {
       match /farm_cycles/{cycleId} {
         allow get: if isOwner(userId) && isValidId(cycleId) && existing().user_id == request.auth.uid;
         allow list: if isOwner(userId) && existing().user_id == request.auth.uid;
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(cycleId)
           && isValidFarmCycle(incoming(), userId, cycleId)
           && incoming().created_at == request.time
           && incoming().updated_at == request.time;
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(cycleId)
           && isValidFarmCycle(incoming(), userId, cycleId)
           && incoming().id == existing().id
@@ -207,7 +199,7 @@ service cloud.firestore {
             'commodity_name', 'land_area', 'land_unit', 'planting_days',
             'target_yield_kg', 'target_price_per_kg', 'updated_at'
           ]);
-        allow delete: if isVerifiedOwner(userId) && isValidId(cycleId) && existing().user_id == request.auth.uid;
+        allow delete: if isOwner(userId) && isValidId(cycleId) && existing().user_id == request.auth.uid;
 
         // =====================================================================
         // Cost Items Subcollection (Master Gate checks parent farm_cycle)
@@ -215,13 +207,13 @@ service cloud.firestore {
         match /cost_items/{itemId} {
           allow get: if isOwner(userId) && isValidId(cycleId) && isValidId(itemId) && existing().user_id == request.auth.uid;
           allow list: if isOwner(userId) && existing().user_id == request.auth.uid;
-          allow create: if isVerifiedOwner(userId)
+          allow create: if isOwner(userId)
             && isValidId(cycleId)
             && isValidId(itemId)
             && isValidCostItem(incoming(), userId, cycleId, itemId)
             && incoming().created_at == request.time
             && isCycleOwnedByUser(userId, cycleId);
-          allow update: if isVerifiedOwner(userId)
+          allow update: if isOwner(userId)
             && isValidId(cycleId)
             && isValidId(itemId)
             && isValidCostItem(incoming(), userId, cycleId, itemId)
@@ -233,7 +225,7 @@ service cloud.firestore {
               'cost_type', 'category', 'item_name', 'quantity', 'unit', 'unit_price'
             ])
             && isCycleOwnedByUser(userId, cycleId);
-          allow delete: if isVerifiedOwner(userId) && isValidId(cycleId) && isValidId(itemId) && existing().user_id == request.auth.uid;
+          allow delete: if isOwner(userId) && isValidId(cycleId) && isValidId(itemId) && existing().user_id == request.auth.uid;
         }
 
         // =====================================================================
@@ -242,13 +234,13 @@ service cloud.firestore {
         match /actual_expenses/{expenseId} {
           allow get: if isOwner(userId) && isValidId(cycleId) && isValidId(expenseId) && existing().user_id == request.auth.uid;
           allow list: if isOwner(userId) && existing().user_id == request.auth.uid;
-          allow create: if isVerifiedOwner(userId)
+          allow create: if isOwner(userId)
             && isValidId(cycleId)
             && isValidId(expenseId)
             && isValidActualExpense(incoming(), userId, cycleId, expenseId)
             && incoming().created_at == request.time
             && isCycleOwnedByUser(userId, cycleId);
-          allow update: if isVerifiedOwner(userId)
+          allow update: if isOwner(userId)
             && isValidId(cycleId)
             && isValidId(expenseId)
             && isValidActualExpense(incoming(), userId, cycleId, expenseId)
@@ -260,7 +252,7 @@ service cloud.firestore {
               'expense_date', 'category', 'description', 'amount'
             ])
             && isCycleOwnedByUser(userId, cycleId);
-          allow delete: if isVerifiedOwner(userId) && isValidId(cycleId) && isValidId(expenseId) && existing().user_id == request.auth.uid;
+          allow delete: if isOwner(userId) && isValidId(cycleId) && isValidId(expenseId) && existing().user_id == request.auth.uid;
         }
       }
     }
