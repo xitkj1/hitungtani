@@ -1,0 +1,268 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Primitive Helpers
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'full_name', 'email', 'role_type', 'created_at', 'updated_at'])
+        && data.keys().hasOnly(['uid', 'full_name', 'email', 'role_type', 'created_at', 'updated_at'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.full_name is string
+        && data.full_name.size() >= 1
+        && data.full_name.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.role_type in ['petani_mandiri', 'poktan']
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidFarmCycle(data, userId, cycleId) {
+      return data.keys().hasAll([
+          'id', 'user_id', 'commodity_name', 'land_area', 'land_unit',
+          'planting_days', 'target_yield_kg', 'target_price_per_kg', 'created_at', 'updated_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'user_id', 'commodity_name', 'land_area', 'land_unit',
+          'planting_days', 'target_yield_kg', 'target_price_per_kg', 'created_at', 'updated_at'
+        ])
+        && data.id is string
+        && data.id == cycleId
+        && isValidId(data.id)
+        && data.user_id is string
+        && data.user_id == userId
+        && data.user_id == request.auth.uid
+        && data.commodity_name is string
+        && data.commodity_name.size() >= 1
+        && data.commodity_name.size() <= 160
+        && data.land_area is number
+        && data.land_area >= 0
+        && data.land_area <= 1000000
+        && data.land_unit in ['ha', 'rantai', 'patok', 'm2']
+        && data.planting_days is number
+        && data.planting_days >= 1
+        && data.planting_days <= 3650
+        && data.target_yield_kg is number
+        && data.target_yield_kg >= 0
+        && data.target_yield_kg <= 100000000
+        && data.target_price_per_kg is number
+        && data.target_price_per_kg >= 0
+        && data.target_price_per_kg <= 100000000
+        && data.created_at is timestamp
+        && data.updated_at is timestamp;
+    }
+
+    function isValidCostItem(data, userId, cycleId, itemId) {
+      return data.keys().hasAll([
+          'id', 'cycle_id', 'user_id', 'cost_type', 'category',
+          'item_name', 'quantity', 'unit', 'unit_price', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'cycle_id', 'user_id', 'cost_type', 'category',
+          'item_name', 'quantity', 'unit', 'unit_price', 'created_at'
+        ])
+        && data.id is string
+        && data.id == itemId
+        && isValidId(data.id)
+        && data.cycle_id is string
+        && data.cycle_id == cycleId
+        && isValidId(data.cycle_id)
+        && data.user_id is string
+        && data.user_id == userId
+        && data.user_id == request.auth.uid
+        && data.cost_type in ['fixed', 'variable']
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 64
+        && data.item_name is string
+        && data.item_name.size() >= 1
+        && data.item_name.size() <= 160
+        && data.quantity is number
+        && data.quantity >= 0
+        && data.quantity <= 10000000
+        && data.unit is string
+        && data.unit.size() >= 1
+        && data.unit.size() <= 32
+        && data.unit_price is number
+        && data.unit_price >= 0
+        && data.unit_price <= 10000000000
+        && data.created_at is timestamp;
+    }
+
+    function isValidActualExpense(data, userId, cycleId, expenseId) {
+      return data.keys().hasAll([
+          'id', 'cycle_id', 'user_id', 'expense_date', 'category', 'description', 'amount', 'created_at'
+        ])
+        && data.keys().hasOnly([
+          'id', 'cycle_id', 'user_id', 'expense_date', 'category', 'description', 'amount', 'created_at'
+        ])
+        && data.id is string
+        && data.id == expenseId
+        && isValidId(data.id)
+        && data.cycle_id is string
+        && data.cycle_id == cycleId
+        && isValidId(data.cycle_id)
+        && data.user_id is string
+        && data.user_id == userId
+        && data.user_id == request.auth.uid
+        && data.expense_date is string
+        && data.expense_date.size() == 10
+        && data.expense_date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 64
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 240
+        && data.amount is number
+        && data.amount > 0
+        && data.amount <= 10000000000
+        && data.created_at is timestamp;
+    }
+
+    function isCycleOwnedByUser(userId, cycleId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/farm_cycles/$(cycleId))
+        && get(/databases/$(database)/documents/users/$(userId)/farm_cycles/$(cycleId)).data.user_id == request.auth.uid;
+    }
+
+    // =========================================================================
+    // Users Collection (PII isolated strictly to owner)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().created_at == request.time
+        && incoming().updated_at == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().created_at == existing().created_at
+        && incoming().updated_at == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'email', 'role_type', 'updated_at']);
+      allow delete: if false;
+
+      // =======================================================================
+      // Farm Cycles Subcollection
+      // =======================================================================
+      match /farm_cycles/{cycleId} {
+        allow get: if isOwner(userId) && isValidId(cycleId) && existing().user_id == request.auth.uid;
+        allow list: if isOwner(userId) && existing().user_id == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(cycleId)
+          && isValidFarmCycle(incoming(), userId, cycleId)
+          && incoming().created_at == request.time
+          && incoming().updated_at == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(cycleId)
+          && isValidFarmCycle(incoming(), userId, cycleId)
+          && incoming().id == existing().id
+          && incoming().user_id == existing().user_id
+          && incoming().created_at == existing().created_at
+          && incoming().updated_at == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'commodity_name', 'land_area', 'land_unit', 'planting_days',
+            'target_yield_kg', 'target_price_per_kg', 'updated_at'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(cycleId) && existing().user_id == request.auth.uid;
+
+        // =====================================================================
+        // Cost Items Subcollection (Master Gate checks parent farm_cycle)
+        // =====================================================================
+        match /cost_items/{itemId} {
+          allow get: if isOwner(userId) && isValidId(cycleId) && isValidId(itemId) && existing().user_id == request.auth.uid;
+          allow list: if isOwner(userId) && existing().user_id == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(cycleId)
+            && isValidId(itemId)
+            && isValidCostItem(incoming(), userId, cycleId, itemId)
+            && incoming().created_at == request.time
+            && isCycleOwnedByUser(userId, cycleId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(cycleId)
+            && isValidId(itemId)
+            && isValidCostItem(incoming(), userId, cycleId, itemId)
+            && incoming().id == existing().id
+            && incoming().cycle_id == existing().cycle_id
+            && incoming().user_id == existing().user_id
+            && incoming().created_at == existing().created_at
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'cost_type', 'category', 'item_name', 'quantity', 'unit', 'unit_price'
+            ])
+            && isCycleOwnedByUser(userId, cycleId);
+          allow delete: if isVerifiedOwner(userId) && isValidId(cycleId) && isValidId(itemId) && existing().user_id == request.auth.uid;
+        }
+
+        // =====================================================================
+        // Actual Expenses Subcollection (Master Gate checks parent farm_cycle)
+        // =====================================================================
+        match /actual_expenses/{expenseId} {
+          allow get: if isOwner(userId) && isValidId(cycleId) && isValidId(expenseId) && existing().user_id == request.auth.uid;
+          allow list: if isOwner(userId) && existing().user_id == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(cycleId)
+            && isValidId(expenseId)
+            && isValidActualExpense(incoming(), userId, cycleId, expenseId)
+            && incoming().created_at == request.time
+            && isCycleOwnedByUser(userId, cycleId);
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(cycleId)
+            && isValidId(expenseId)
+            && isValidActualExpense(incoming(), userId, cycleId, expenseId)
+            && incoming().id == existing().id
+            && incoming().cycle_id == existing().cycle_id
+            && incoming().user_id == existing().user_id
+            && incoming().created_at == existing().created_at
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'expense_date', 'category', 'description', 'amount'
+            ])
+            && isCycleOwnedByUser(userId, cycleId);
+          allow delete: if isVerifiedOwner(userId) && isValidId(cycleId) && isValidId(expenseId) && existing().user_id == request.auth.uid;
+        }
+      }
+    }
+  }
+}

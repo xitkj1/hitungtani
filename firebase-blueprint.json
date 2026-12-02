@@ -1,0 +1,228 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated farmer or agricultural group profile with isolated PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "full_name": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the farmer or Poktan."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160,
+          "description": "Verified account email address."
+        },
+        "role_type": {
+          "type": "string",
+          "enum": ["petani_mandiri", "poktan"],
+          "description": "Farmer role type."
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "full_name", "email", "role_type", "created_at", "updated_at"]
+    },
+    "FarmCycle": {
+      "title": "FarmCycle",
+      "description": "Cultivation season budget (RAB) and yield projection header.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "user_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "commodity_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "land_area": {
+          "type": "number"
+        },
+        "land_unit": {
+          "type": "string",
+          "enum": ["ha", "rantai", "patok", "m2"]
+        },
+        "planting_days": {
+          "type": "number"
+        },
+        "target_yield_kg": {
+          "type": "number"
+        },
+        "target_price_per_kg": {
+          "type": "number"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "user_id",
+        "commodity_name",
+        "land_area",
+        "land_unit",
+        "planting_days",
+        "target_yield_kg",
+        "target_price_per_kg",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "CostItem": {
+      "title": "CostItem",
+      "description": "Fixed or variable RAB cost line item belonging to a farm cycle.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "cycle_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "user_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "cost_type": {
+          "type": "string",
+          "enum": ["fixed", "variable"]
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "item_name": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "unit_price": {
+          "type": "number"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "cycle_id",
+        "user_id",
+        "cost_type",
+        "category",
+        "item_name",
+        "quantity",
+        "unit",
+        "unit_price",
+        "created_at"
+      ]
+    },
+    "ActualExpense": {
+      "title": "ActualExpense",
+      "description": "Field cashbook actual realization expense linked to a farm cycle.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "cycle_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "user_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "expense_date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "category": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "amount": {
+          "type": "number"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "cycle_id",
+        "user_id",
+        "expense_date",
+        "category",
+        "description",
+        "amount",
+        "created_at"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile document keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/farm_cycles/{cycleId}": {
+      "schema": { "$ref": "#/entities/FarmCycle" },
+      "description": "Farm cycles owned by a specific user."
+    },
+    "/users/{userId}/farm_cycles/{cycleId}/cost_items/{itemId}": {
+      "schema": { "$ref": "#/entities/CostItem" },
+      "description": "Fixed and variable cost line items under a farm cycle."
+    },
+    "/users/{userId}/farm_cycles/{cycleId}/actual_expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ActualExpense" },
+      "description": "Actual field expense entries under a farm cycle."
+    }
+  }
+}
