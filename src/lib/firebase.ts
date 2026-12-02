@@ -86,38 +86,51 @@ async function testConnection() {
 }
 void testConnection();
 
-export async function ensureFirebaseUserProfile(user: User): Promise<void> {
-  const userPath = `users/${user.uid}`;
-  const userRef = doc(db, 'users', user.uid);
-  const cleanName = (user.displayName || user.email?.split('@')[0] || 'Petani').slice(0, 120);
-  const cleanEmail = (user.email || 'petani@tanihitung.id').slice(0, 160);
+const profileSyncInFlight = new Map<string, Promise<void>>();
 
-  try {
-    const snap = await getDoc(userRef);
-    if (!snap.exists()) {
-      await setDoc(userRef, {
-        uid: user.uid,
-        full_name: cleanName,
-        email: cleanEmail,
-        role_type: 'petani_mandiri',
-        created_at: serverTimestamp(),
-        updated_at: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(userRef, {
-        full_name: cleanName,
-        email: cleanEmail,
-        updated_at: serverTimestamp(),
-      });
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, userPath);
+export async function ensureFirebaseUserProfile(user: User): Promise<void> {
+  const existingPromise = profileSyncInFlight.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
   }
+
+  const syncTask = (async () => {
+    const userPath = `users/${user.uid}`;
+    const userRef = doc(db, 'users', user.uid);
+    const cleanName = (user.displayName || user.email?.split('@')[0] || 'Petani').slice(0, 120);
+    const cleanEmail = (user.email || 'petani@tanihitung.id').slice(0, 160);
+
+    try {
+      const snap = await getDoc(userRef);
+      if (!snap.exists()) {
+        await setDoc(userRef, {
+          uid: user.uid,
+          full_name: cleanName,
+          email: cleanEmail,
+          role_type: 'petani_mandiri',
+          created_at: serverTimestamp(),
+          updated_at: serverTimestamp(),
+        });
+      } else {
+        await updateDoc(userRef, {
+          full_name: cleanName,
+          email: cleanEmail,
+          updated_at: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, userPath);
+    } finally {
+      profileSyncInFlight.delete(user.uid);
+    }
+  })();
+
+  profileSyncInFlight.set(user.uid, syncTask);
+  return syncTask;
 }
 
 export async function signInWithFirebaseGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
-  await ensureFirebaseUserProfile(result.user);
   return result.user;
 }
 

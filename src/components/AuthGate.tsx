@@ -58,8 +58,18 @@ export function AuthGate({ onAuthenticated, onDemoSignIn }: AuthGateProps) {
         setErrorMsg('Jendela login Google ditutup sebelum proses selesai.');
       } else if (code === 'auth/popup-blocked') {
         setErrorMsg('Popup login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setErrorMsg(
+          `Domain "${window.location.hostname}" belum terdaftar di Firebase Console → Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setErrorMsg('Provider Login Google belum diaktifkan di Firebase Console.');
+      } else if (code === 'auth/network-request-failed') {
+        setErrorMsg('Koneksi internet terganggu saat menghubungi layanan autentikasi Google.');
       } else {
-        setErrorMsg('Gagal masuk dengan Google. Periksa koneksi internet Anda lalu coba lagi.');
+        setErrorMsg(
+          `Gagal masuk dengan Google${code ? ` (${code})` : ''}. Coba muat ulang halaman dan ulangi lagi.`
+        );
       }
     } finally {
       setGoogleLoading(false);

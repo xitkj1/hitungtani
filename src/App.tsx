@@ -58,35 +58,39 @@ export default function App() {
   const [printModalMode, setPrintModalMode] = useState<'summary' | 'formal' | null>(null);
 
   const loadAccountAndCycles = useCallback(async (currentUser: AppUser) => {
-    const [sub, txs, cycles] = await Promise.all([
-      fetchUserSubscription(currentUser.id),
-      fetchPaymentTransactions(currentUser.id),
-      fetchSavedCycles(currentUser.id),
-    ]);
-    setSubscription(sub);
-    setTransactions(txs);
-    setSavedCycles(cycles);
+    try {
+      const [sub, txs, cycles] = await Promise.all([
+        fetchUserSubscription(currentUser.id),
+        fetchPaymentTransactions(currentUser.id),
+        fetchSavedCycles(currentUser.id).catch((err) => {
+          console.error('Gagal memuat daftar lahan:', err);
+          return [] as FarmCycle[];
+        }),
+      ]);
+      setSubscription(sub);
+      setTransactions(txs);
+      setSavedCycles(cycles);
+    } catch (err) {
+      console.error('Gagal memuat data akun:', err);
+    }
   }, []);
 
   useEffect(() => {
     let mounted = true;
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (!mounted) return;
       if (fbUser) {
-        try {
-          await ensureFirebaseUserProfile(fbUser);
-        } catch (err) {
-          console.error('Gagal menyinkronkan profil pengguna:', err);
-        }
         const authUser: AppUser = {
           id: fbUser.uid,
           email: fbUser.email || 'petani@tanihitung.id',
           full_name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Petani',
           isGuest: false,
         };
-        if (!mounted) return;
         setUser(authUser);
         setAuthChecking(false);
+        void ensureFirebaseUserProfile(fbUser).catch((err) => {
+          console.error('Gagal menyinkronkan profil pengguna:', err);
+        });
         void loadAccountAndCycles(authUser);
       } else {
         const localDemo = getStoredLocalSession();
@@ -116,9 +120,14 @@ export default function App() {
       return;
     }
     let active = true;
-    fetchActualExpenses(user.id, activeCycle.id).then((list) => {
-      if (active) setActualExpenses(list);
-    });
+    fetchActualExpenses(user.id, activeCycle.id)
+      .then((list) => {
+        if (active) setActualExpenses(list);
+      })
+      .catch((err) => {
+        console.error('Gagal memuat realisasi pengeluaran:', err);
+        if (active) setActualExpenses([]);
+      });
     return () => {
       active = false;
     };

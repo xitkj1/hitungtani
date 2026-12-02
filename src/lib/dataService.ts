@@ -4,11 +4,11 @@ import {
   doc,
   getDoc,
   getDocs,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
@@ -142,7 +142,10 @@ export async function fetchSavedCycles(userId: string): Promise<FarmCycle[]> {
   if (isFirebaseSessionUser(userId)) {
     const cyclesPath = `users/${userId}/farm_cycles`;
     try {
-      const cyclesQuery = query(collection(db, 'users', userId, 'farm_cycles'), orderBy('created_at', 'desc'));
+      const cyclesQuery = query(
+        collection(db, 'users', userId, 'farm_cycles'),
+        where('user_id', '==', userId)
+      );
       const cycleSnaps = await getDocs(cyclesQuery);
 
       const cycles: FarmCycle[] = await Promise.all(
@@ -151,7 +154,11 @@ export async function fetchSavedCycles(userId: string): Promise<FarmCycle[]> {
           const itemsPath = `users/${userId}/farm_cycles/${cycleDoc.id}/cost_items`;
           let itemsDocs;
           try {
-            const itemsSnap = await getDocs(collection(db, 'users', userId, 'farm_cycles', cycleDoc.id, 'cost_items'));
+            const itemsQuery = query(
+              collection(db, 'users', userId, 'farm_cycles', cycleDoc.id, 'cost_items'),
+              where('user_id', '==', userId)
+            );
+            const itemsSnap = await getDocs(itemsQuery);
             itemsDocs = itemsSnap.docs;
           } catch (err) {
             handleFirestoreError(err, OperationType.LIST, itemsPath);
@@ -197,7 +204,7 @@ export async function fetchSavedCycles(userId: string): Promise<FarmCycle[]> {
         })
       );
 
-      return cycles;
+      return cycles.sort((a, b) => b.created_at.localeCompare(a.created_at));
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, cyclesPath);
     }
@@ -246,7 +253,12 @@ export async function saveFarmCycleToDb(
 
     const itemsPath = `${cyclePath}/cost_items`;
     try {
-      const existingItemsSnap = await getDocs(collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'cost_items'));
+      const existingItemsSnap = await getDocs(
+        query(
+          collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'cost_items'),
+          where('user_id', '==', userId)
+        )
+      );
       const batch = writeBatch(db);
       for (const oldDoc of existingItemsSnap.docs) {
         batch.delete(oldDoc.ref);
@@ -347,8 +359,18 @@ export async function deleteFarmCycleFromDb(userId: string, cycleId: string): Pr
     const cyclePath = `users/${userId}/farm_cycles/${safeCycleId}`;
     try {
       const [itemsSnap, expSnap] = await Promise.all([
-        getDocs(collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'cost_items')),
-        getDocs(collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'actual_expenses')),
+        getDocs(
+          query(
+            collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'cost_items'),
+            where('user_id', '==', userId)
+          )
+        ),
+        getDocs(
+          query(
+            collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'actual_expenses'),
+            where('user_id', '==', userId)
+          )
+        ),
       ]);
       const batch = writeBatch(db);
       itemsSnap.docs.forEach((d) => batch.delete(d.ref));
@@ -388,22 +410,24 @@ export async function fetchActualExpenses(userId: string, cycleId: string): Prom
     try {
       const q = query(
         collection(db, 'users', userId, 'farm_cycles', safeCycleId, 'actual_expenses'),
-        orderBy('expense_date', 'desc')
+        where('user_id', '==', userId)
       );
       const snap = await getDocs(q);
-      return snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          cycle_id: String(data.cycle_id || safeCycleId),
-          user_id: String(data.user_id || userId),
-          expense_date: String(data.expense_date),
-          category: String(data.category),
-          description: String(data.description),
-          amount: Number(data.amount),
-          created_at: timestampToIso(data.created_at),
-        };
-      });
+      return snap.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            cycle_id: String(data.cycle_id || safeCycleId),
+            user_id: String(data.user_id || userId),
+            expense_date: String(data.expense_date),
+            category: String(data.category),
+            description: String(data.description),
+            amount: Number(data.amount),
+            created_at: timestampToIso(data.created_at),
+          };
+        })
+        .sort((a, b) => b.expense_date.localeCompare(a.expense_date));
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, expPath);
     }
