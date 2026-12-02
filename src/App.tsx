@@ -23,7 +23,12 @@ import {
   saveFarmCycleToDb,
   signOutLocalUser,
 } from './lib/dataService';
-import { auth, ensureFirebaseUserProfile, signOutFirebase } from './lib/firebase';
+import {
+  auth,
+  consumeFirebaseRedirectResult,
+  ensureFirebaseUserProfile,
+  signOutFirebase,
+} from './lib/firebase';
 import type {
   ActualExpense,
   AppUser,
@@ -36,6 +41,7 @@ import type {
 export default function App() {
   const [user, setUser] = useState<AppUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [subscription, setSubscription] = useState<UserSubscription>({
     plan_tier: 'free',
     valid_until: null,
@@ -77,6 +83,20 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+
+    void consumeFirebaseRedirectResult().catch((err: unknown) => {
+      if (!mounted) return;
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (code) {
+        setAuthError(
+          `Gagal menyelesaikan login Google (${code}). Pastikan browser mengizinkan cookie/storage atau coba masuk kembali.`
+        );
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (!mounted) return;
       if (fbUser) {
@@ -87,6 +107,7 @@ export default function App() {
           isGuest: false,
         };
         setUser(authUser);
+        setAuthError(null);
         setAuthChecking(false);
         void ensureFirebaseUserProfile(fbUser).catch((err) => {
           console.error('Gagal menyinkronkan profil pengguna:', err);
@@ -155,7 +176,13 @@ export default function App() {
   }
 
   if (!user) {
-    return <AuthGate onAuthenticated={handleAuthenticated} onDemoSignIn={handleDemoSignIn} />;
+    return (
+      <AuthGate
+        initialError={authError}
+        onAuthenticated={handleAuthenticated}
+        onDemoSignIn={handleDemoSignIn}
+      />
+    );
   }
 
   const handleSelectPreset = (presetId: string) => {

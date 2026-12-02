@@ -2,7 +2,9 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   getAuth,
+  getRedirectResult,
   signInWithPopup,
+  signInWithRedirect,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
@@ -132,6 +134,51 @@ export async function ensureFirebaseUserProfile(user: User): Promise<void> {
 export async function signInWithFirebaseGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export async function signInWithFirebaseGoogleRedirect(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
+}
+
+export async function consumeFirebaseRedirectResult(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
+}
+
+async function probeEndpoint(url: string, timeoutMs = 4500): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: controller.signal });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export function warmUpFirebaseAuthConnections(): void {
+  if (typeof window === 'undefined') return;
+  const authHost = firebaseConfig.authDomain;
+  void fetch('https://apis.google.com/js/api.js', { mode: 'no-cors' }).catch(() => undefined);
+  void fetch(`https://${authHost}/__/auth/iframe`, { mode: 'no-cors' }).catch(() => undefined);
+}
+
+export async function diagnoseAuthNetworkFailure(): Promise<{
+  apisGoogle: boolean;
+  firebaseAuthHost: boolean;
+  identityToolkit: boolean;
+}> {
+  const authHost = firebaseConfig.authDomain;
+  const [apisGoogle, firebaseAuthHost, identityToolkit] = await Promise.all([
+    probeEndpoint('https://apis.google.com/js/api.js'),
+    probeEndpoint(`https://${authHost}/__/auth/iframe`),
+    probeEndpoint(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(firebaseConfig.apiKey)}`
+    ),
+  ]);
+  return { apisGoogle, firebaseAuthHost, identityToolkit };
 }
 
 export async function signOutFirebase(): Promise<void> {

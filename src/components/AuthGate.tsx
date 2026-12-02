@@ -1,9 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Sprout } from 'lucide-react';
-import { signInWithFirebaseGoogle } from '../lib/firebase';
+import {
+  diagnoseAuthNetworkFailure,
+  signInWithFirebaseGoogle,
+  signInWithFirebaseGoogleRedirect,
+  warmUpFirebaseAuthConnections,
+} from '../lib/firebase';
 import type { AppUser } from '../types/agri';
 
 interface AuthGateProps {
+  initialError?: string | null;
   onAuthenticated: (user: AppUser) => void;
   onDemoSignIn: () => void;
 }
@@ -37,12 +43,32 @@ function GoogleLogoIcon() {
   );
 }
 
-export function AuthGate({ onAuthenticated, onDemoSignIn }: AuthGateProps) {
+function isStandaloneWindow(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self === window.top;
+  } catch {
+    return false;
+  }
+}
+
+export function AuthGate({ initialError = null, onAuthenticated, onDemoSignIn }: AuthGateProps) {
   const [googleLoading, setGoogleLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
+  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
+
+  useEffect(() => {
+    warmUpFirebaseAuthConnections();
+  }, []);
+
+  useEffect(() => {
+    if (initialError) {
+      setErrorMsg(initialError);
+    }
+  }, [initialError]);
 
   const handleGoogleSignIn = async () => {
     setErrorMsg(null);
+    setShowRedirectFallback(false);
     setGoogleLoading(true);
     try {
       const fbUser = await signInWithFirebaseGoogle();
@@ -53,25 +79,65 @@ export function AuthGate({ onAuthenticated, onDemoSignIn }: AuthGateProps) {
         isGuest: false,
       });
     } catch (err: unknown) {
-      const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setErrorMsg('Jendela login Google ditutup sebelum proses selesai.');
+        setShowRedirectFallback(isStandaloneWindow());
       } else if (code === 'auth/popup-blocked') {
-        setErrorMsg('Popup login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.');
+        setErrorMsg(
+          'Popup login Google diblokir oleh browser. Izinkan pop-up untuk situs ini lalu coba lagi.'
+        );
+        setShowRedirectFallback(isStandaloneWindow());
       } else if (code === 'auth/unauthorized-domain') {
         setErrorMsg(
-          `Domain "${window.location.hostname}" belum terdaftar di Firebase Console → Authentication → Settings → Authorized domains.`
+          `Domain "${window.location.hostname}" belum terdaftar di Firebase Console -> Authentication -> Settings -> Authorized domains.`
         );
       } else if (code === 'auth/operation-not-allowed') {
         setErrorMsg('Provider Login Google belum diaktifkan di Firebase Console.');
       } else if (code === 'auth/network-request-failed') {
-        setErrorMsg('Koneksi internet terganggu saat menghubungi layanan autentikasi Google.');
+        const probe = await diagnoseAuthNetworkFailure();
+        const blocked: string[] = [];
+        if (!probe.apisGoogle) blocked.push('apis.google.com');
+        if (!probe.firebaseAuthHost) blocked.push('firebaseapp.com');
+        if (!probe.identityToolkit) blocked.push('identitytoolkit.googleapis.com');
+
+        if (blocked.length > 0) {
+          setErrorMsg(
+            `Browser atau jaringan Anda memblokir akses ke ${blocked.join(', ')}. Matikan sementara AdBlock / Brave Shields / ekstensi privasi atau ganti DNS/jaringan, lalu coba lagi.`
+          );
+        } else {
+          setErrorMsg(
+            'Inisialisasi popup Google melewati batas waktu 5 detik (timeout). Silakan klik "Masuk dengan Google" sekali lagi atau gunakan Mode Redirect di bawah.'
+          );
+          setShowRedirectFallback(isStandaloneWindow());
+        }
       } else {
         setErrorMsg(
           `Gagal masuk dengan Google${code ? ` (${code})` : ''}. Coba muat ulang halaman dan ulangi lagi.`
         );
+        setShowRedirectFallback(isStandaloneWindow());
       }
     } finally {
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleGoogleRedirect = async () => {
+    setErrorMsg(null);
+    setGoogleLoading(true);
+    try {
+      await signInWithFirebaseGoogleRedirect();
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      setErrorMsg(
+        `Mode redirect gagal dijalankan${code ? ` (${code})` : ''}. Pastikan browser mengizinkan cookie/storage untuk login Google.`
+      );
       setGoogleLoading(false);
     }
   };
@@ -132,9 +198,19 @@ export function AuthGate({ onAuthenticated, onDemoSignIn }: AuthGateProps) {
           {errorMsg && (
             <div
               role="alert"
-              className="px-3.5 py-2.5 rounded-lg bg-[#B91C1C]/8 border border-[#B91C1C]/25 text-xs font-medium text-[#B91C1C]"
+              className="px-3.5 py-2.5 rounded-lg bg-[#B91C1C]/8 border border-[#B91C1C]/25 text-xs font-medium text-[#B91C1C] space-y-2.5"
             >
-              {errorMsg}
+              <p>{errorMsg}</p>
+              {showRedirectFallback && (
+                <button
+                  type="button"
+                  onClick={handleGoogleRedirect}
+                  disabled={googleLoading}
+                  className="px-3 py-1.5 rounded-md bg-white border border-[#B91C1C]/30 text-[#141A15] hover:bg-[#F7F8F6] text-xs font-semibold cursor-pointer"
+                >
+                  Coba Masuk Google (Mode Redirect)
+                </button>
+              )}
             </div>
           )}
 
