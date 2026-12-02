@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { verifySessionFromHeaders } from './_authCore.ts';
+import { DbNotConfiguredError, getPostgresClient, type SqlClient } from './_db.ts';
 
 export type PlanCode = 'monthly' | 'season';
 
@@ -44,84 +45,9 @@ export interface SubscriptionRecord {
   updated_at: string;
 }
 
-// Server-side in-memory store used strictly when Supabase service role env is not configured
+// Server-side in-memory store used in dev when DATABASE_URL is absent and for Demo sandbox
 const sandboxTransactions = new Map<string, PaymentTxRecord>();
 const sandboxSubscriptions = new Map<string, SubscriptionRecord>();
-
-function getSupabaseConfig(): { url: string; serviceKey: string } | null {
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  if (!url || !serviceKey) return null;
-  return { url, serviceKey };
-}
-
-function createAdminClient(): SupabaseClient | null {
-  const cfg = getSupabaseConfig();
-  if (!cfg) return null;
-  return createClient(cfg.url, cfg.serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
-
-function decodeJwtPart(segment: string): Record<string, unknown> | null {
-  try {
-    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
-    const json = Buffer.from(padded, 'base64').toString('utf8');
-    return JSON.parse(json) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
-
-async function fetchFirebaseCerts(): Promise<Record<string, string>> {
-  if (cachedCerts && Date.now() < cachedCerts.expiresAt) {
-    return cachedCerts.certs;
-  }
-  const res = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!res.ok) {
-    throw new Error('Failed to fetch Firebase public keys');
-  }
-  const certs = (await res.json()) as Record<string, string>;
-  cachedCerts = { certs, expiresAt: Date.now() + 60 * 60 * 1000 };
-  return certs;
-}
-
-async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; email?: string; name?: string } | null> {
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-  const header = decodeJwtPart(parts[0]);
-  const payload = decodeJwtPart(parts[1]);
-  if (!header || !payload) return null;
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string') return null;
-
-  const projectId = 'sincere-machine-24cnq';
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== projectId) return null;
-  if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
-  if (typeof payload.sub !== 'string' || !payload.sub) return null;
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
-
-  try {
-    const certs = await fetchFirebaseCerts();
-    const pem = certs[header.kid];
-    if (!pem) return null;
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    const sigBuf = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-    if (!verifier.verify(pem, sigBuf)) return null;
-    return {
-      uid: payload.sub,
-      email: typeof payload.email === 'string' ? payload.email : undefined,
-      name: typeof payload.name === 'string' ? payload.name : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
 
 function getSafeUserIdFromSandboxHeader(authHeader?: string, bodyUserId?: string): string | null {
   const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -149,7 +75,6 @@ function getCookieSecret(): string {
   return (
     process.env.SESSION_SECRET ||
     process.env.MIDTRANS_SERVER_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.VERCEL_PROJECT_ID ||
     process.env.APP_URL ||
     EPHEMERAL_COOKIE_SECRET
@@ -214,8 +139,15 @@ function buildSandboxStateCookie(payload: SignedSandboxCookiePayload): string {
   };
   const encoded = Buffer.from(JSON.stringify(trimmed), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getCookieSecret()).update(encoded).digest('base64url');
-  const secureFlag = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1' ? '; Secure' : '';
-  return `${SANDBOX_COOKIE_NAME}=${encodeURIComponent(`${encoded}.${sig}`)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secureFlag}`;
+  const isHttps = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  const securityFlags = isHttps ? '; Secure; SameSite=None; Partitioned' : '; SameSite=Lax';
+  return `${SANDBOX_COOKIE_NAME}=${encodeURIComponent(`${encoded}.${sig}`)}; Path=/; HttpOnly; Max-Age=2592000${securityFlags}`;
+}
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'string' && val) return val;
+  return new Date().toISOString();
 }
 
 export interface CreatePaymentInput {
@@ -243,52 +175,43 @@ export async function handleCreatePayment(input: CreatePaymentInput): Promise<Ap
   }
 
   const plan = PLAN_CATALOG[planId];
-  const admin = createAdminClient();
+  const sessionUser = verifySessionFromHeaders(input.authHeader, input.cookieHeader);
+
+  let sql: SqlClient | null = null;
+  let dbError: DbNotConfiguredError | null = null;
+  try {
+    sql = await getPostgresClient();
+  } catch (err) {
+    if (err instanceof DbNotConfiguredError) {
+      dbError = err;
+    } else {
+      return { status: 500, body: { error: 'Gagal menghubungi database pembayaran.' } };
+    }
+  }
 
   let verifiedUserId: string | null = null;
   let userEmail = input.customerEmail || 'petani@tanihitung.id';
   let userName = input.customerName || 'Pengguna TaniHitung';
+  let usePostgresStorage = false;
 
-  const bearerToken = input.authHeader?.startsWith('Bearer ') ? input.authHeader.slice(7).trim() : '';
-
-  if (admin) {
-    if (!bearerToken) {
+  if (sessionUser) {
+    if (dbError) {
+      return { status: 503, body: { error: dbError.message } };
+    }
+    verifiedUserId = sessionUser.id;
+    userEmail = sessionUser.email || userEmail;
+    userName = sessionUser.full_name || userName;
+    usePostgresStorage = Boolean(sql);
+  } else {
+    const sandboxUserId = getSafeUserIdFromSandboxHeader(input.authHeader, input.sandboxUserId);
+    const canUseSandbox = sandboxUserId === 'local-demo-petani' || !sql;
+    if (!sandboxUserId || !canUseSandbox) {
       return {
         status: 401,
         body: { error: 'Sesi login diperlukan untuk membuat tagihan pembayaran.' },
       };
     }
-    const { data, error } = await admin.auth.getUser(bearerToken);
-    if (error || !data.user) {
-      return {
-        status: 401,
-        body: { error: 'Token sesi tidak valid atau telah kedaluwarsa.' },
-      };
-    }
-    verifiedUserId = data.user.id;
-    userEmail = data.user.email || userEmail;
-    userName =
-      (typeof data.user.user_metadata?.full_name === 'string' && data.user.user_metadata.full_name) ||
-      userName;
-  } else if (bearerToken && !bearerToken.startsWith('sandbox:') && bearerToken.split('.').length === 3) {
-    const fbClaims = await verifyFirebaseIdToken(bearerToken);
-    if (!fbClaims) {
-      return {
-        status: 401,
-        body: { error: 'Token Firebase tidak valid atau telah kedaluwarsa.' },
-      };
-    }
-    verifiedUserId = fbClaims.uid;
-    userEmail = fbClaims.email || userEmail;
-    userName = fbClaims.name || userName;
-  } else {
-    verifiedUserId = getSafeUserIdFromSandboxHeader(input.authHeader, input.sandboxUserId);
-    if (!verifiedUserId) {
-      return {
-        status: 401,
-        body: { error: 'Identitas sesi lokal tidak valid untuk simulasi pembayaran.' },
-      };
-    }
+    verifiedUserId = sandboxUserId;
   }
 
   const shortId = crypto.randomBytes(3).toString('hex').toUpperCase();
@@ -359,16 +282,19 @@ export async function handleCreatePayment(input: CreatePaymentInput): Promise<Ap
 
   let setCookie: string | undefined;
 
-  if (admin) {
-    const { error: insertErr } = await admin.from('payment_transactions').insert({
-      user_id: txRecord.user_id,
-      order_id: txRecord.order_id,
-      plan_purchased: txRecord.plan_purchased,
-      amount: txRecord.amount,
-      status: txRecord.status,
-      gateway_ref: txRecord.gateway_ref,
-    });
-    if (insertErr) {
+  if (usePostgresStorage && sql) {
+    try {
+      await sql`
+        INSERT INTO th_payment_transactions (
+          id, user_id, order_id, plan_purchased, amount, status, gateway_ref
+        )
+        VALUES (
+          ${txRecord.id}, ${txRecord.user_id}, ${txRecord.order_id},
+          ${txRecord.plan_purchased}, ${txRecord.amount}, ${txRecord.status}, ${txRecord.gateway_ref}
+        )
+      `;
+    } catch (err) {
+      console.error('Insert payment transaction error:', err);
       return {
         status: 500,
         body: { error: 'Gagal menyimpan tagihan pembayaran ke database.' },
@@ -442,22 +368,48 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
     return { status: 400, body: { error: 'order_id wajib disertakan.' } };
   }
 
-  const admin = createAdminClient();
-
-  // Retrieve existing transaction first
-  let existingTx: PaymentTxRecord | null = null;
-  if (admin) {
-    const { data, error } = await admin
-      .from('payment_transactions')
-      .select('*')
-      .eq('order_id', orderId)
-      .maybeSingle();
-
-    if (error) {
+  let sql: SqlClient | null = null;
+  try {
+    sql = await getPostgresClient();
+  } catch (err) {
+    if (!(err instanceof DbNotConfiguredError)) {
       return { status: 500, body: { error: 'Gagal memeriksa data transaksi.' } };
     }
-    existingTx = (data as PaymentTxRecord | null) ?? null;
-  } else {
+  }
+
+  let existingTx: PaymentTxRecord | null = null;
+  let storedInPostgres = false;
+
+  if (sql) {
+    try {
+      const rows = await sql`
+        SELECT id, user_id, order_id, plan_purchased, amount, status, gateway_ref, paid_at, created_at
+        FROM th_payment_transactions
+        WHERE order_id = ${orderId}
+        LIMIT 1
+      `;
+      if (rows.length > 0) {
+        const r = rows[0] as Record<string, unknown>;
+        existingTx = {
+          id: String(r.id),
+          user_id: String(r.user_id),
+          order_id: String(r.order_id),
+          plan_purchased: String(r.plan_purchased),
+          amount: Number(r.amount),
+          status: r.status as PaymentTxRecord['status'],
+          gateway_ref: r.gateway_ref ? String(r.gateway_ref) : null,
+          paid_at: r.paid_at ? toIsoString(r.paid_at) : null,
+          created_at: toIsoString(r.created_at),
+        };
+        storedInPostgres = true;
+      }
+    } catch (err) {
+      console.error('Fetch payment transaction error:', err);
+      return { status: 500, body: { error: 'Gagal memeriksa data transaksi.' } };
+    }
+  }
+
+  if (!existingTx) {
     const cookiePayload = decodeSignedSandboxCookie(input.cookieHeader);
     const cookieTx = cookiePayload?.transactions.find((t) => t.order_id === orderId) ?? null;
     existingTx = sandboxTransactions.get(orderId) ?? cookieTx;
@@ -484,27 +436,20 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
       };
     }
 
-    // Verify caller owns this transaction
-    const token = input.authHeader?.startsWith('Bearer ') ? input.authHeader.slice(7).trim() : '';
-    if (admin) {
-      if (!token) {
-        return { status: 401, body: { error: 'Otorisasi diperlukan untuk simulasi sandbox.' } };
-      }
-      const { data: userData, error: userErr } = await admin.auth.getUser(token);
-      if (userErr || !userData.user || userData.user.id !== existingTx.user_id) {
+    const sessionUser = verifySessionFromHeaders(input.authHeader, input.cookieHeader);
+    if (storedInPostgres) {
+      if (!sessionUser || sessionUser.id !== existingTx.user_id) {
         return { status: 403, body: { error: 'Akses ditolak untuk transaksi ini.' } };
-      }
-    } else if (token && !token.startsWith('sandbox:') && token.split('.').length === 3) {
-      const fbClaims = await verifyFirebaseIdToken(token);
-      if (!fbClaims || fbClaims.uid !== existingTx.user_id) {
-        return { status: 403, body: { error: 'Akses ditolak untuk transaksi Firebase ini.' } };
       }
     } else {
       const sandboxCaller = getSafeUserIdFromSandboxHeader(
         input.authHeader,
         typeof payload.sandbox_user_id === 'string' ? payload.sandbox_user_id : undefined
       );
-      if (!sandboxCaller || sandboxCaller !== existingTx.user_id) {
+      const isOwner =
+        (sessionUser && sessionUser.id === existingTx.user_id) ||
+        (sandboxCaller && sandboxCaller === existingTx.user_id);
+      if (!isOwner) {
         return { status: 403, body: { error: 'Akses ditolak untuk transaksi sandbox ini.' } };
       }
     }
@@ -512,7 +457,6 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
     nextStatus = 'paid';
     gatewayRef = `SANDBOX-WEBHOOK-OK-${Date.now()}`;
   } else {
-    // Official Midtrans Webhook Validation
     const midtransServerKey = process.env.MIDTRANS_SERVER_KEY || '';
     const statusCode = typeof payload.status_code === 'string' ? payload.status_code : '';
     const grossAmount = typeof payload.gross_amount === 'string' ? payload.gross_amount : '';
@@ -557,57 +501,59 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
 
   const now = new Date();
   const nowIso = now.toISOString();
-  const planCode = (existingTx.plan_purchased as PlanCode) in PLAN_CATALOG
-    ? (existingTx.plan_purchased as PlanCode)
-    : 'monthly';
+  const planCode =
+    (existingTx.plan_purchased as PlanCode) in PLAN_CATALOG
+      ? (existingTx.plan_purchased as PlanCode)
+      : 'monthly';
   const durationDays = PLAN_CATALOG[planCode].durationDays;
 
   let updatedSub: SubscriptionRecord | null = null;
+  let setCookie: string | undefined;
 
-  if (admin) {
-    const { error: txUpdateErr } = await admin
-      .from('payment_transactions')
-      .update({
-        status: nextStatus,
-        gateway_ref: gatewayRef,
-        paid_at: nextStatus === 'paid' ? nowIso : existingTx.paid_at,
-      })
-      .eq('order_id', orderId);
+  if (storedInPostgres && sql) {
+    try {
+      const paidAt = nextStatus === 'paid' ? nowIso : existingTx.paid_at;
+      await sql`
+        UPDATE th_payment_transactions
+        SET status = ${nextStatus},
+            gateway_ref = ${gatewayRef},
+            paid_at = ${paidAt}
+        WHERE order_id = ${orderId}
+      `;
 
-    if (txUpdateErr) {
-      return { status: 500, body: { error: 'Gagal memperbarui status pembayaran.' } };
-    }
+      if (nextStatus === 'paid') {
+        const subRows = await sql`
+          SELECT valid_until FROM th_subscriptions WHERE user_id = ${existingTx.user_id} LIMIT 1
+        `;
+        const currentValid =
+          subRows.length > 0 && (subRows[0] as Record<string, unknown>).valid_until
+            ? new Date(String((subRows[0] as Record<string, unknown>).valid_until))
+            : null;
+        const baseDate =
+          currentValid && currentValid.getTime() > now.getTime() ? currentValid : now;
+        const validUntil = new Date(
+          baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000
+        ).toISOString();
 
-    if (nextStatus === 'paid') {
-      const { data: currentSub } = await admin
-        .from('subscriptions')
-        .select('valid_until')
-        .eq('user_id', existingTx.user_id)
-        .maybeSingle();
+        await sql`
+          INSERT INTO th_subscriptions (user_id, plan_tier, valid_until, updated_at)
+          VALUES (${existingTx.user_id}, 'pro', ${validUntil}, NOW())
+          ON CONFLICT (user_id) DO UPDATE
+          SET plan_tier = 'pro',
+              valid_until = EXCLUDED.valid_until,
+              updated_at = NOW()
+        `;
 
-      const baseDate =
-        currentSub?.valid_until && new Date(currentSub.valid_until).getTime() > now.getTime()
-          ? new Date(currentSub.valid_until)
-          : now;
-      const validUntil = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000).toISOString();
-
-      const { error: subErr } = await admin.from('subscriptions').upsert({
-        user_id: existingTx.user_id,
-        plan_tier: 'pro',
-        valid_until: validUntil,
-        updated_at: nowIso,
-      });
-
-      if (subErr) {
-        return { status: 500, body: { error: 'Gagal mengaktifkan langganan Pro.' } };
+        updatedSub = {
+          user_id: existingTx.user_id,
+          plan_tier: 'pro',
+          valid_until: validUntil,
+          updated_at: nowIso,
+        };
       }
-
-      updatedSub = {
-        user_id: existingTx.user_id,
-        plan_tier: 'pro',
-        valid_until: validUntil,
-        updated_at: nowIso,
-      };
+    } catch (err) {
+      console.error('Update payment/subscription error:', err);
+      return { status: 500, body: { error: 'Gagal memperbarui status pembayaran.' } };
     }
   } else {
     const updatedTx: PaymentTxRecord = {
@@ -624,7 +570,9 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
         currentSub?.valid_until && new Date(currentSub.valid_until).getTime() > now.getTime()
           ? new Date(currentSub.valid_until)
           : now;
-      const validUntil = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000).toISOString();
+      const validUntil = new Date(
+        baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000
+      ).toISOString();
 
       updatedSub = {
         user_id: existingTx.user_id,
@@ -634,10 +582,7 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
       };
       sandboxSubscriptions.set(existingTx.user_id, updatedSub);
     }
-  }
 
-  let setCookie: string | undefined;
-  if (!admin) {
     const cookiePayload = readSandboxStateFromCookie(input.cookieHeader, existingTx.user_id);
     const existingSub =
       updatedSub ??
@@ -648,9 +593,8 @@ export async function handlePaymentWebhook(input: WebhookInput): Promise<ApiResu
         valid_until: null,
         updated_at: nowIso,
       };
-    const latestTx = sandboxTransactions.get(orderId) ?? existingTx;
     const mergedTxs = [
-      latestTx,
+      updatedTx,
       ...(cookiePayload?.transactions ?? []).filter((t) => t.order_id !== orderId),
     ];
     setCookie = buildSandboxStateCookie({ subscription: existingSub, transactions: mergedTxs });
@@ -685,4 +629,78 @@ export function getSandboxAccountState(userId: string): {
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 
   return { subscription, transactions };
+}
+
+export async function getAccountStateForRequest(input: {
+  authHeader?: string;
+  cookieHeader?: string;
+  requestedUserId?: string;
+}): Promise<{ subscription: SubscriptionRecord; transactions: PaymentTxRecord[] }> {
+  const sessionUser = verifySessionFromHeaders(input.authHeader, input.cookieHeader);
+
+  if (sessionUser) {
+    let sql: SqlClient | null = null;
+    try {
+      sql = await getPostgresClient();
+    } catch {
+      sql = null;
+    }
+
+    if (sql) {
+      try {
+        const subRows = await sql`
+          SELECT user_id, plan_tier, valid_until, updated_at
+          FROM th_subscriptions
+          WHERE user_id = ${sessionUser.id}
+          LIMIT 1
+        `;
+        const txRows = await sql`
+          SELECT id, user_id, order_id, plan_purchased, amount, status, gateway_ref, paid_at, created_at
+          FROM th_payment_transactions
+          WHERE user_id = ${sessionUser.id}
+          ORDER BY created_at DESC
+          LIMIT 25
+        `;
+
+        const subRow = subRows[0] as Record<string, unknown> | undefined;
+        const subscription: SubscriptionRecord = subRow
+          ? {
+              user_id: sessionUser.id,
+              plan_tier: (subRow.plan_tier as SubscriptionRecord['plan_tier']) || 'free',
+              valid_until: subRow.valid_until ? toIsoString(subRow.valid_until) : null,
+              updated_at: toIsoString(subRow.updated_at),
+            }
+          : {
+              user_id: sessionUser.id,
+              plan_tier: 'free',
+              valid_until: null,
+              updated_at: new Date().toISOString(),
+            };
+
+        const transactions: PaymentTxRecord[] = (txRows as Record<string, unknown>[]).map((r) => ({
+          id: String(r.id),
+          user_id: String(r.user_id),
+          order_id: String(r.order_id),
+          plan_purchased: String(r.plan_purchased),
+          amount: Number(r.amount),
+          status: r.status as PaymentTxRecord['status'],
+          gateway_ref: r.gateway_ref ? String(r.gateway_ref) : null,
+          paid_at: r.paid_at ? toIsoString(r.paid_at) : null,
+          created_at: toIsoString(r.created_at),
+        }));
+
+        return { subscription, transactions };
+      } catch (err) {
+        console.error('Query account state error:', err);
+      }
+    }
+
+    const cookieState = readSandboxStateFromCookie(input.cookieHeader, sessionUser.id);
+    return cookieState ?? getSandboxAccountState(sessionUser.id);
+  }
+
+  const safeSandboxId =
+    input.requestedUserId === 'local-demo-petani' ? 'local-demo-petani' : 'guest-local';
+  const cookieState = readSandboxStateFromCookie(input.cookieHeader, safeSandboxId);
+  return cookieState ?? getSandboxAccountState(safeSandboxId);
 }

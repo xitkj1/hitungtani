@@ -55,9 +55,11 @@ export function PricingModal({
       const token = await getAccessToken(user.id);
       const res = await fetch('/api/create-payment', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'TaniHitung',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           plan_id: selectedPlan,
@@ -87,9 +89,11 @@ export function PricingModal({
       const token = await getAccessToken(user.id);
       const res = await fetch('/api/payment-webhook', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          'X-Requested-With': 'TaniHitung',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           order_id: invoice.order_id,

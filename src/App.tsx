@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
 import { AccountModal } from './components/AccountModal';
 import { ActualExpensesTab } from './components/ActualExpensesTab';
 import { AuthGate } from './components/AuthGate';
@@ -15,15 +14,15 @@ import {
   addActualExpenseToDb,
   deleteActualExpenseFromDb,
   fetchActualExpenses,
+  fetchCurrentSessionUser,
   fetchPaymentTransactions,
   fetchSavedCycles,
   fetchUserSubscription,
   getStoredLocalSession,
   loginLocalDemoUser,
   saveFarmCycleToDb,
-  signOutLocalUser,
+  signOutAccount,
 } from './lib/dataService';
-import { auth, ensureFirebaseUserProfile, signOutFirebase } from './lib/firebase';
 import type {
   ActualExpense,
   AppUser,
@@ -77,40 +76,33 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
-    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+    (async () => {
+      const serverUser = await fetchCurrentSessionUser();
       if (!mounted) return;
-      if (fbUser) {
-        const authUser: AppUser = {
-          id: fbUser.uid,
-          email: fbUser.email || 'petani@akun.tanihitung.id',
-          full_name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Petani',
-          isGuest: false,
-        };
-        setUser(authUser);
+      if (serverUser) {
+        setUser(serverUser);
         setAuthChecking(false);
-        void ensureFirebaseUserProfile(fbUser).catch((err) => {
-          console.error('Gagal menyinkronkan profil pengguna:', err);
-        });
-        void loadAccountAndCycles(authUser);
-      } else {
-        const localDemo = getStoredLocalSession();
-        if (localDemo) {
-          setUser(localDemo);
-          setAuthChecking(false);
-          void loadAccountAndCycles(localDemo);
-        } else {
-          setUser(null);
-          setSavedCycles([]);
-          setTransactions([]);
-          setSubscription({ plan_tier: 'free', valid_until: null });
-          setAuthChecking(false);
-        }
+        void loadAccountAndCycles(serverUser);
+        return;
       }
-    });
+
+      const localDemo = getStoredLocalSession();
+      if (localDemo) {
+        setUser(localDemo);
+        setAuthChecking(false);
+        void loadAccountAndCycles(localDemo);
+        return;
+      }
+
+      setUser(null);
+      setSavedCycles([]);
+      setTransactions([]);
+      setSubscription({ plan_tier: 'free', valid_until: null });
+      setAuthChecking(false);
+    })();
 
     return () => {
       mounted = false;
-      unsubscribe();
     };
   }, [loadAccountAndCycles]);
 
@@ -241,8 +233,7 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
-    await signOutFirebase().catch(() => undefined);
-    signOutLocalUser();
+    await signOutAccount();
     setUser(null);
     setSavedCycles([]);
     setTransactions([]);
@@ -331,7 +322,7 @@ export default function App() {
       <footer className="no-print border-t border-[#E2E6E1] bg-white">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#526056]">
           <span>TaniHitung · Kalkulator RAB &amp; Kelayakan Usaha Tani Indonesia</span>
-          {auth.currentUser && <span>Tersambung ke Firebase Cloud</span>}
+          {user.id !== 'local-demo-petani' && <span>Sinkronisasi Cloud Aktif</span>}
         </div>
       </footer>
 

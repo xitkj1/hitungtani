@@ -1,3 +1,4 @@
+import { isCsrfProtectedMutationValid } from './_authCore.ts';
 import { handleCreatePayment } from './_paymentCore.ts';
 
 interface VercelReq {
@@ -15,6 +16,11 @@ interface VercelRes {
 export default async function handler(req: VercelReq, res: VercelRes): Promise<void> {
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
+    return;
+  }
+
+  if (!isCsrfProtectedMutationValid(req.headers)) {
+    res.status(403).json({ error: 'Permintaan tidak diizinkan.' });
     return;
   }
 

@@ -1,10 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Check, Eye, EyeOff, Sprout } from 'lucide-react';
-import {
-  diagnoseAuthNetworkFailure,
-  registerWithUsernamePassword,
-  signInWithUsernamePassword,
-} from '../lib/firebase';
+import { loginAccount, registerAccount } from '../lib/dataService';
 import type { AppUser } from '../types/agri';
 
 interface AuthGateProps {
@@ -33,64 +29,18 @@ export function AuthGate({ onAuthenticated, onDemoSignIn }: AuthGateProps) {
     setLoading(true);
 
     try {
-      const fbUser =
+      const authedUser =
         mode === 'login'
-          ? await signInWithUsernamePassword(username, password)
-          : await registerWithUsernamePassword(username, password, fullName);
+          ? await loginAccount(username, password)
+          : await registerAccount(username, password, fullName);
 
-      onAuthenticated({
-        id: fbUser.uid,
-        email: fbUser.email || 'petani@akun.tanihitung.id',
-        full_name:
-          fbUser.displayName ||
-          fullName.trim() ||
-          username.trim() ||
-          fbUser.email?.split('@')[0] ||
-          'Petani',
-        isGuest: false,
-      });
+      onAuthenticated(authedUser);
     } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code: unknown }).code)
-          : '';
-      const message = err instanceof Error ? err.message : '';
-
-      if (
-        code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password' ||
-        code === 'auth/user-not-found'
-      ) {
-        setErrorMsg('Username atau password salah.');
-      } else if (code === 'auth/email-already-in-use') {
-        setErrorMsg('Username tersebut sudah terdaftar. Silakan masuk lewat tab Masuk.');
-      } else if (code === 'auth/weak-password') {
-        setErrorMsg('Password terlalu lemah. Gunakan minimal 6 karakter.');
-      } else if (code === 'auth/too-many-requests') {
-        setErrorMsg('Terlalu banyak percobaan login gagal. Tunggu sebentar lalu coba lagi.');
-      } else if (
-        code === 'auth/operation-not-allowed' ||
-        code === 'auth/admin-restricted-operation'
-      ) {
-        setErrorMsg(
-          'Login Username/Password (Email/Password) belum diaktifkan di Firebase Console -> Authentication -> Sign-in method.'
-        );
-      } else if (code === 'auth/network-request-failed') {
-        const probe = await diagnoseAuthNetworkFailure();
-        if (!probe.identityToolkit) {
-          setErrorMsg(
-            'Browser atau jaringan Anda memblokir akses ke identitytoolkit.googleapis.com. Matikan sementara AdBlock / Brave Shields atau aktifkan Secure DNS (1.1.1.1 / 8.8.8.8) di pengaturan browser.'
-          );
-        } else {
-          setErrorMsg('Koneksi ke server autentikasi terganggu. Silakan coba beberapa saat lagi.');
-        }
-      } else if (!code && message) {
-        setErrorMsg(message);
-      } else {
-        setErrorMsg(
-          `Gagal memproses akun${code ? ` (${code})` : ''}. Periksa kembali username dan password Anda.`
-        );
-      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal memproses akun. Periksa kembali username dan password Anda.';
+      setErrorMsg(message);
     } finally {
       setLoading(false);
     }

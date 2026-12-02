@@ -69,6 +69,12 @@ export function ActualExpensesTab({
       });
       setDescription('');
       setAmount('');
+    } catch (err) {
+      setFormError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Gagal menyimpan pengeluaran lapangan.'
+      );
     } finally {
       setSubmitting(false);
     }
